@@ -41,9 +41,11 @@ export function mapAuthError(error: unknown): string {
     case 'auth/network-request-failed':
       return 'Network error. Please check your connection and try again.'
     case 'auth/popup-closed-by-user':
-      return 'Google sign-in popup was closed before completing sign-in.'
+      return 'Google sign-in popup was closed before finishing. Try again in Chrome or Edge (not an embedded preview tab), and make sure popups/privacy shields are not closing it.'
+    case 'auth/cancelled-popup-request':
+      return 'A sign-in popup is already open or was interrupted. Close extra popups and try again.'
     case 'auth/popup-blocked':
-      return 'Your browser blocked the Google sign-in popup. Please allow popups and try again.'
+      return 'Your browser blocked the Google sign-in popup. Please allow popups for localhost and try again.'
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized in Firebase Authentication settings yet.'
     case 'auth/account-exists-with-different-credential':
