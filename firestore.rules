@@ -1,0 +1,548 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (SkillSwap)
+// ===============================================================
+//
+// All client reads and writes require Firebase Authentication
+// (except `reports`, which denies all client reads/updates/deletes).
+// Timestamps (`createdAt`, `updatedAt`) are expected to be written
+// with Firestore `serverTimestamp()`, validated against `request.time`.
+//
+// Collection: users/{userId}
+// Document ID: Firebase Auth UID (`userId`)
+// Fields (public student profile ONLY — NO email or private contact info):
+//   - displayName: string (required, 2..80 chars)
+//   - bio: string (required, 0..400 chars)
+//   - teachSkills: list<string> (required, 0..15 items, each 1..60 chars)
+//   - learnSkills: list<string> (required, 0..15 items, each 1..60 chars)
+//   - experienceLevel: string (required, 'Beginner'|'Intermediate'|'Advanced')
+//   - learningFormat: string (required, 'Online'|'In-person')
+//   - availability: string (required, 0..120 chars)
+//   - photoUrl: string (optional, '' or https:// URL, <= 500 chars)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Collection: exchangeListings/{listingId}
+// Document ID: auto-generated or client-generated listing ID
+// Fields:
+//   - ownerId: string (required, immutable, == request.auth.uid on create)
+//   - ownerName: string (required, 2..80 chars)
+//   - teachSkills: list<string> (required, 1..10 items, each 1..60 chars)
+//   - learnSkills: list<string> (required, 1..10 items, each 1..60 chars)
+//   - description: string (required, 10..500 chars)
+//   - category: string (required, 2..40 chars)
+//   - experienceLevel: string (required, 'Beginner'|'Intermediate'|'Advanced')
+//   - learningFormat: string (required, 'Online'|'In-person')
+//   - availability: string (required, 2..120 chars)
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Collection: exchangeRequests/{requestId}
+// Document ID: deterministic `{listingId}__{senderId}` (prevents duplicates)
+// Fields:
+//   - id: string (optional, immutable, must equal requestId when present)
+//   - listingId: string (required, immutable, 1..128 chars, must exist)
+//   - senderId: string (required, immutable, == request.auth.uid on create)
+//   - senderName: string (required, immutable, 2..80 chars)
+//   - recipientId: string (required, immutable, == listing.ownerId, != senderId)
+//   - recipientName: string (required, immutable, 2..80 chars)
+//   - teachSkill: string (required, immutable, 1..80 chars)
+//   - learnSkill: string (required, immutable, 1..80 chars)
+//   - note: string (required, immutable, 0..300 chars)
+//   - status: string (required, 'pending'|'accepted'|'rejected'|'cancelled')
+//       Transitions (strict, one-way from 'pending' only):
+//         - recipient: 'pending' -> 'accepted' | 'rejected'
+//         - sender:    'pending' -> 'cancelled'
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Collection: bookmarks/{bookmarkId}
+// Document ID: deterministic `{userId}__{listingId}` (prevents duplicates)
+// Fields (immutable records; create/read/delete only):
+//   - userId: string (required, == request.auth.uid on create)
+//   - listingId: string (required, 1..128 chars, must exist)
+//   - createdAt: timestamp (required, == request.time on create)
+//
+// Collection: learningGoals/{goalId}
+// Document ID: auto-generated or client-generated goal ID
+// Fields:
+//   - exchangeRequestId: string (required, immutable, must be accepted request)
+//   - ownerId: string (required, immutable, == request.auth.uid on create)
+//   - participantIds: list<string> (required, immutable, exactly 2 distinct UIDs
+//       matching the accepted exchangeRequest's senderId and recipientId)
+//   - title: string (required, 2..120 chars)
+//   - description: string (required, 0..400 chars)
+//   - milestones: list<string | {id?, title, completed}> (required, 0..20 items)
+//       Each string item: 1..200 chars.
+//       Each map item: { id?: string (1..80), title: string (1..200), completed: bool }
+//   - createdAt: timestamp (required, immutable, == request.time on create)
+//   - updatedAt: timestamp (required, == request.time on create/update)
+//
+// Collection: reports/{reportId}
+// Document ID: auto-generated or client-generated report ID
+// Access: create-only for signed-in users; read/update/delete denied.
+// Fields:
+//   - reporterId: string (required, == request.auth.uid on create)
+//   - listingId: string (required, 1..128 chars, must exist)
+//   - reason: string (required, enum of 5 moderation reasons)
+//   - explanation: string (required, 0..500 chars)
+//   - createdAt: timestamp (required, == request.time on create)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------------------------------------------------------------
+    // Helper Functions
+    // ---------------------------------------------------------------
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isValidString(value, minLen, maxLen) {
+      return value is string && value.size() >= minLen && value.size() <= maxLen;
+    }
+
+    function isValidHttpsOrEmptyUrl(url) {
+      return url is string &&
+        url.size() <= 500 &&
+        (url == '' || url.matches('^https://.+'));
+    }
+
+    function isValidExperienceLevel(level) {
+      return level is string && level in ['Beginner', 'Intermediate', 'Advanced'];
+    }
+
+    function isValidLearningFormat(format) {
+      return format is string && format in ['Online', 'In-person'];
+    }
+
+    function isValidSkillItem(item) {
+      return item is string && item.size() >= 1 && item.size() <= 60;
+    }
+
+    function isValidSkillListUpTo10(items, minLen, maxLen) {
+      return items is list &&
+        items.size() >= minLen &&
+        items.size() <= maxLen &&
+        (items.size() < 1 || isValidSkillItem(items[0])) &&
+        (items.size() < 2 || isValidSkillItem(items[1])) &&
+        (items.size() < 3 || isValidSkillItem(items[2])) &&
+        (items.size() < 4 || isValidSkillItem(items[3])) &&
+        (items.size() < 5 || isValidSkillItem(items[4])) &&
+        (items.size() < 6 || isValidSkillItem(items[5])) &&
+        (items.size() < 7 || isValidSkillItem(items[6])) &&
+        (items.size() < 8 || isValidSkillItem(items[7])) &&
+        (items.size() < 9 || isValidSkillItem(items[8])) &&
+        (items.size() < 10 || isValidSkillItem(items[9]));
+    }
+
+    function isValidSkillListUpTo15(items, minLen, maxLen) {
+      return isValidSkillListUpTo10(items, minLen, maxLen) &&
+        (items.size() < 11 || isValidSkillItem(items[10])) &&
+        (items.size() < 12 || isValidSkillItem(items[11])) &&
+        (items.size() < 13 || isValidSkillItem(items[12])) &&
+        (items.size() < 14 || isValidSkillItem(items[13])) &&
+        (items.size() < 15 || isValidSkillItem(items[14]));
+    }
+
+    function isValidMilestoneItem(item) {
+      return (item is string && item.size() >= 1 && item.size() <= 200) ||
+        (item is map &&
+          item.keys().hasAll(['title', 'completed']) &&
+          item.keys().hasOnly(['id', 'title', 'completed']) &&
+          isValidString(item.title, 1, 200) &&
+          item.completed is bool &&
+          (!('id' in item) || isValidString(item.id, 1, 80)));
+    }
+
+    function isValidMilestonesList(items) {
+      return items is list &&
+        items.size() <= 20 &&
+        (items.size() < 1 || isValidMilestoneItem(items[0])) &&
+        (items.size() < 2 || isValidMilestoneItem(items[1])) &&
+        (items.size() < 3 || isValidMilestoneItem(items[2])) &&
+        (items.size() < 4 || isValidMilestoneItem(items[3])) &&
+        (items.size() < 5 || isValidMilestoneItem(items[4])) &&
+        (items.size() < 6 || isValidMilestoneItem(items[5])) &&
+        (items.size() < 7 || isValidMilestoneItem(items[6])) &&
+        (items.size() < 8 || isValidMilestoneItem(items[7])) &&
+        (items.size() < 9 || isValidMilestoneItem(items[8])) &&
+        (items.size() < 10 || isValidMilestoneItem(items[9])) &&
+        (items.size() < 11 || isValidMilestoneItem(items[10])) &&
+        (items.size() < 12 || isValidMilestoneItem(items[11])) &&
+        (items.size() < 13 || isValidMilestoneItem(items[12])) &&
+        (items.size() < 14 || isValidMilestoneItem(items[13])) &&
+        (items.size() < 15 || isValidMilestoneItem(items[14])) &&
+        (items.size() < 16 || isValidMilestoneItem(items[15])) &&
+        (items.size() < 17 || isValidMilestoneItem(items[16])) &&
+        (items.size() < 18 || isValidMilestoneItem(items[17])) &&
+        (items.size() < 19 || isValidMilestoneItem(items[18])) &&
+        (items.size() < 20 || isValidMilestoneItem(items[19]));
+    }
+
+    function listingExists(listingId) {
+      return exists(/databases/$(database)/documents/exchangeListings/$(listingId));
+    }
+
+    function listingBelongsTo(listingId, expectedOwnerId) {
+      return listingExists(listingId) &&
+        get(/databases/$(database)/documents/exchangeListings/$(listingId)).data.ownerId == expectedOwnerId;
+    }
+
+    function matchesAcceptedRequestParticipants(exchangeRequestId, participantIds) {
+      let reqPath = /databases/$(database)/documents/exchangeRequests/$(exchangeRequestId);
+      return exists(reqPath) &&
+        get(reqPath).data.status == 'accepted' &&
+        (request.auth.uid == get(reqPath).data.senderId ||
+          request.auth.uid == get(reqPath).data.recipientId) &&
+        get(reqPath).data.senderId in participantIds &&
+        get(reqPath).data.recipientId in participantIds;
+    }
+
+    // ---------------------------------------------------------------
+    // Domain Validators (called in both create and update rules)
+    // ---------------------------------------------------------------
+
+    function isValidUserProfile(data) {
+      return hasRequiredFields([
+          'displayName',
+          'bio',
+          'teachSkills',
+          'learnSkills',
+          'experienceLevel',
+          'learningFormat',
+          'availability',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'displayName',
+          'bio',
+          'teachSkills',
+          'learnSkills',
+          'experienceLevel',
+          'learningFormat',
+          'availability',
+          'photoUrl',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.displayName, 2, 80) &&
+        isValidString(data.bio, 0, 400) &&
+        isValidSkillListUpTo15(data.teachSkills, 0, 15) &&
+        isValidSkillListUpTo15(data.learnSkills, 0, 15) &&
+        isValidExperienceLevel(data.experienceLevel) &&
+        isValidLearningFormat(data.learningFormat) &&
+        isValidString(data.availability, 0, 120) &&
+        (!('photoUrl' in data) || isValidHttpsOrEmptyUrl(data.photoUrl)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidListing(data) {
+      return hasRequiredFields([
+          'ownerId',
+          'ownerName',
+          'teachSkills',
+          'learnSkills',
+          'description',
+          'category',
+          'experienceLevel',
+          'learningFormat',
+          'availability',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'ownerId',
+          'ownerName',
+          'teachSkills',
+          'learnSkills',
+          'description',
+          'category',
+          'experienceLevel',
+          'learningFormat',
+          'availability',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.ownerId, 1, 128) &&
+        isValidString(data.ownerName, 2, 80) &&
+        isValidSkillListUpTo10(data.teachSkills, 1, 10) &&
+        isValidSkillListUpTo10(data.learnSkills, 1, 10) &&
+        isValidString(data.description, 10, 500) &&
+        isValidString(data.category, 2, 40) &&
+        isValidExperienceLevel(data.experienceLevel) &&
+        isValidLearningFormat(data.learningFormat) &&
+        isValidString(data.availability, 2, 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExchangeRequest(data, requestId) {
+      return hasRequiredFields([
+          'listingId',
+          'senderId',
+          'senderName',
+          'recipientId',
+          'recipientName',
+          'teachSkill',
+          'learnSkill',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'id',
+          'listingId',
+          'senderId',
+          'senderName',
+          'recipientId',
+          'recipientName',
+          'teachSkill',
+          'learnSkill',
+          'note',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        (!('id' in data) || (isValidString(data.id, 1, 260) && data.id == requestId)) &&
+        isValidString(data.listingId, 1, 128) &&
+        isValidString(data.senderId, 1, 128) &&
+        isValidString(data.senderName, 2, 80) &&
+        isValidString(data.recipientId, 1, 128) &&
+        isValidString(data.recipientName, 2, 80) &&
+        isValidString(data.teachSkill, 1, 80) &&
+        isValidString(data.learnSkill, 1, 80) &&
+        isValidString(data.note, 0, 300) &&
+        data.status in ['pending', 'accepted', 'rejected', 'cancelled'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExchangeRequestTransition() {
+      return resource.data.status == 'pending' &&
+        (
+          (request.auth.uid == resource.data.recipientId &&
+            request.resource.data.status in ['accepted', 'rejected']) ||
+          (request.auth.uid == resource.data.senderId &&
+            request.resource.data.status == 'cancelled')
+        );
+    }
+
+    function isValidBookmark(data) {
+      return hasRequiredFields(['userId', 'listingId', 'createdAt']) &&
+        hasOnlyAllowedFields(['userId', 'listingId', 'createdAt']) &&
+        isValidString(data.userId, 1, 128) &&
+        isValidString(data.listingId, 1, 128) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLearningGoal(data) {
+      return hasRequiredFields([
+          'exchangeRequestId',
+          'ownerId',
+          'participantIds',
+          'title',
+          'description',
+          'milestones',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'exchangeRequestId',
+          'ownerId',
+          'participantIds',
+          'title',
+          'description',
+          'milestones',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        isValidString(data.exchangeRequestId, 1, 260) &&
+        isValidString(data.ownerId, 1, 128) &&
+        data.participantIds is list &&
+        data.participantIds.size() == 2 &&
+        isValidString(data.participantIds[0], 1, 128) &&
+        isValidString(data.participantIds[1], 1, 128) &&
+        data.participantIds[0] != data.participantIds[1] &&
+        isValidString(data.title, 2, 120) &&
+        isValidString(data.description, 0, 400) &&
+        isValidMilestonesList(data.milestones) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return hasRequiredFields([
+          'reporterId',
+          'listingId',
+          'reason',
+          'explanation',
+          'createdAt'
+        ]) &&
+        hasOnlyAllowedFields([
+          'reporterId',
+          'listingId',
+          'reason',
+          'explanation',
+          'createdAt'
+        ]) &&
+        isValidString(data.reporterId, 1, 128) &&
+        isValidString(data.listingId, 1, 128) &&
+        data.reason in [
+          'Inappropriate content',
+          'Misleading information',
+          'Spam or promotion',
+          'Impersonation',
+          'Other'
+        ] &&
+        isValidString(data.explanation, 0, 500) &&
+        data.createdAt is timestamp;
+    }
+
+    // ---------------------------------------------------------------
+    // Collection Rules
+    // ---------------------------------------------------------------
+
+    // Public student platform profiles (strictly no email/private fields)
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidUserProfile(request.resource.data) &&
+        areImmutableFieldsUnchanged(['createdAt']) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isOwner(userId);
+    }
+
+    // Peer skill exchange listings (authenticated browse; owner-only mutate)
+    match /exchangeListings/{listingId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.ownerId == request.auth.uid &&
+        isValidListing(request.resource.data) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        resource.data.ownerId == request.auth.uid &&
+        isValidListing(request.resource.data) &&
+        areImmutableFieldsUnchanged(['ownerId', 'createdAt']) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Skill exchange requests (deterministic ID: {listingId}__{senderId})
+    match /exchangeRequests/{requestId} {
+      allow read: if isSignedIn() &&
+        (resource.data.senderId == request.auth.uid ||
+          resource.data.recipientId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        isValidExchangeRequest(request.resource.data, requestId) &&
+        request.resource.data.senderId == request.auth.uid &&
+        request.resource.data.recipientId != request.auth.uid &&
+        request.resource.data.status == 'pending' &&
+        requestId == request.resource.data.listingId + '__' + request.resource.data.senderId &&
+        listingBelongsTo(request.resource.data.listingId, request.resource.data.recipientId) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        isValidExchangeRequest(request.resource.data, requestId) &&
+        areImmutableFieldsUnchanged([
+          'id',
+          'listingId',
+          'senderId',
+          'senderName',
+          'recipientId',
+          'recipientName',
+          'teachSkill',
+          'learnSkill',
+          'note',
+          'createdAt'
+        ]) &&
+        isValidExchangeRequestTransition() &&
+        request.resource.data.updatedAt == request.time;
+      // Preserve request audit history
+      allow delete: if false;
+    }
+
+    // User bookmarks (deterministic ID: {userId}__{listingId}; immutable)
+    match /bookmarks/{bookmarkId} {
+      allow read: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow create: if isSignedIn() &&
+        isValidBookmark(request.resource.data) &&
+        request.resource.data.userId == request.auth.uid &&
+        bookmarkId == request.resource.data.userId + '__' + request.resource.data.listingId &&
+        listingExists(request.resource.data.listingId) &&
+        request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+    }
+
+    // Shared learning goals tied to an accepted exchangeRequest
+    match /learningGoals/{goalId} {
+      allow read: if isSignedIn() &&
+        request.auth.uid in resource.data.participantIds;
+      allow create: if isSignedIn() &&
+        isValidLearningGoal(request.resource.data) &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.auth.uid in request.resource.data.participantIds &&
+        matchesAcceptedRequestParticipants(
+          request.resource.data.exchangeRequestId,
+          request.resource.data.participantIds
+        ) &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() &&
+        request.auth.uid in resource.data.participantIds &&
+        isValidLearningGoal(request.resource.data) &&
+        areImmutableFieldsUnchanged([
+          'exchangeRequestId',
+          'ownerId',
+          'participantIds',
+          'createdAt'
+        ]) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+    }
+
+    // Moderation reports (strictly private; create-only from client)
+    match /reports/{reportId} {
+      allow read, update, delete: if false;
+      allow create: if isSignedIn() &&
+        isValidReport(request.resource.data) &&
+        request.resource.data.reporterId == request.auth.uid &&
+        listingExists(request.resource.data.listingId) &&
+        request.resource.data.createdAt == request.time;
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react'
-import { ArrowRight, Menu, Search, X } from 'lucide-react'
+import { ArrowRight, LogIn, Menu, Search, User, X } from 'lucide-react'
+import { useAuth } from '../context/useAuth'
+import type { AppView } from '../types/platform'
 import { Logo } from './Logo'
 import { scrollToSection } from '../utils/scroll'
 
@@ -9,6 +11,9 @@ interface NavItem {
 }
 
 interface NavbarProps {
+  activeView: AppView
+  onNavigateView: (view: AppView) => void
+  onOpenAuth: (mode?: 'login' | 'register') => void
   onFocusSearch: () => void
 }
 
@@ -28,7 +33,13 @@ function detectNativeScrollspy(): boolean {
   )
 }
 
-export function Navbar({ onFocusSearch }: NavbarProps) {
+export function Navbar({
+  activeView,
+  onNavigateView,
+  onOpenAuth,
+  onFocusSearch,
+}: NavbarProps) {
+  const { user, profile } = useAuth()
   const [mobileOpen, setMobileOpen] = useState(false)
   const [scrolled, setScrolled] = useState(false)
   const [activeId, setActiveId] = useState<string>('home')
@@ -94,11 +105,26 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
     event.preventDefault()
     setMobileOpen(false)
     setActiveId(sectionId)
+    if (activeView !== 'home') {
+      onNavigateView('home')
+      window.setTimeout(() => scrollToSection(sectionId), 60)
+      return
+    }
     scrollToSection(sectionId)
+  }
+
+  const handleOpenWorkspace = (view: AppView) => {
+    setMobileOpen(false)
+    onNavigateView(view)
   }
 
   const handleSearchClick = () => {
     setMobileOpen(false)
+    if (activeView !== 'home') {
+      onNavigateView('home')
+      window.setTimeout(() => onFocusSearch(), 80)
+      return
+    }
     onFocusSearch()
   }
 
@@ -127,19 +153,19 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
         {/* Desktop navigation with native scrollspy */}
         <nav
           aria-label="Primary navigation"
-          className={`nav-scrollspy hidden items-center gap-0.5 rounded-full p-1 md:flex ${
+          className={`${activeView === 'home' ? 'nav-scrollspy' : ''} hidden items-center gap-0.5 rounded-full p-1 lg:flex ${
             scrolled ? '' : 'border border-white/[0.08] bg-[#101320]/70 backdrop-blur-md'
           }`}
         >
           {NAV_ITEMS.map((item) => {
-            const isActive = activeId === item.id
+            const isActive = activeView === 'home' && activeId === item.id
             return (
               <a
                 key={item.id}
                 href={`#${item.id}`}
                 onClick={(e) => handleNavigate(e, item.id)}
                 aria-current={isActive ? 'true' : undefined}
-                className={`rounded-full px-4 py-1.5 text-sm font-medium ${
+                className={`rounded-full px-3.5 py-1.5 text-sm font-medium whitespace-nowrap ${
                   !usesNativeScrollspy && isActive ? 'target-current' : ''
                 }`}
               >
@@ -147,9 +173,20 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
               </a>
             )
           })}
+          <button
+            type="button"
+            onClick={() => handleOpenWorkspace('exchanges')}
+            className={`rounded-full px-3.5 py-1.5 text-sm font-medium transition-colors whitespace-nowrap ${
+              activeView !== 'home'
+                ? 'bg-violet-600/25 text-white'
+                : 'text-slate-300 hover:text-white'
+            }`}
+          >
+            Exchanges
+          </button>
         </nav>
 
-        <div className="hidden items-center gap-2.5 md:flex">
+        <div className="hidden items-center gap-2 lg:flex">
           <button
             type="button"
             onClick={handleSearchClick}
@@ -157,24 +194,43 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
             className="inline-flex h-9 items-center gap-2 rounded-full border border-white/[0.1] bg-white/[0.04] px-3 text-xs font-medium text-slate-300 transition-colors hover:border-violet-400/35 hover:bg-white/[0.08] hover:text-white"
           >
             <Search className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-            <span className="hidden lg:inline">Search</span>
-            <kbd className="hidden rounded border border-white/15 bg-white/[0.06] px-1.5 py-0.5 font-sans text-[10px] leading-none text-slate-300 lg:inline">
+            <kbd className="hidden rounded border border-white/15 bg-white/[0.06] px-1.5 py-0.5 font-sans text-[10px] leading-none text-slate-300 xl:inline">
               /
             </kbd>
           </button>
 
+          {user ? (
+            <button
+              type="button"
+              onClick={() => handleOpenWorkspace('profile')}
+              className="btn-secondary px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <User className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+              <span>{profile?.displayName ?? user.displayName ?? 'Profile'}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenAuth('login')}
+              className="btn-secondary px-3.5 py-2 text-xs whitespace-nowrap"
+            >
+              <LogIn className="h-3.5 w-3.5 text-violet-300" aria-hidden="true" />
+              <span>Sign In</span>
+            </button>
+          )}
+
           <a
             href="#join-skillswap"
             onClick={(e) => handleNavigate(e, 'join-skillswap')}
-            className="btn-primary px-4.5 py-2 text-sm whitespace-nowrap"
+            className="btn-primary hidden px-4 py-2 text-xs whitespace-nowrap xl:inline-flex"
           >
-            Join SkillSwap
+            Start Exchange
             <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
           </a>
         </div>
 
-        {/* Mobile actions */}
-        <div className="flex items-center gap-2 md:hidden">
+        {/* Mobile & Tablet actions */}
+        <div className="flex items-center gap-2 lg:hidden">
           <button
             type="button"
             onClick={handleSearchClick}
@@ -200,11 +256,11 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
         </div>
       </div>
 
-      {/* Mobile navigation panel */}
+      {/* Mobile & Tablet navigation panel */}
       {mobileOpen ? (
         <div
           id="mobile-nav-panel"
-          className="mx-auto mt-2 max-w-md rounded-3xl border border-white/12 bg-[#0c0f19]/96 p-3 shadow-2xl backdrop-blur-xl md:hidden"
+          className="mx-auto mt-2 max-w-md rounded-3xl border border-white/12 bg-[#0c0f19]/96 p-3 shadow-2xl backdrop-blur-xl lg:hidden"
         >
           <nav aria-label="Mobile navigation" className="flex flex-col gap-1">
             {NAV_ITEMS.map((item) => {
@@ -228,6 +284,27 @@ export function Navbar({ onFocusSearch }: NavbarProps) {
                 </a>
               )
             })}
+            <button
+              type="button"
+              onClick={() => handleOpenWorkspace('exchanges')}
+              className="flex items-center justify-between rounded-2xl border border-transparent px-4 py-3 text-left text-base font-medium text-slate-200 transition-colors hover:bg-white/5 hover:text-white"
+            >
+              Explore Exchanges
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false)
+                if (user) {
+                  handleOpenWorkspace('profile')
+                } else {
+                  onOpenAuth('login')
+                }
+              }}
+              className="flex items-center justify-between rounded-2xl border border-white/[0.08] bg-white/[0.03] px-4 py-3 text-left text-base font-medium text-violet-200 transition-colors hover:bg-white/8"
+            >
+              {user ? `Profile (${profile?.displayName ?? 'Account'})` : 'Sign In / Register'}
+            </button>
             <a
               href="#join-skillswap"
               onClick={(e) => handleNavigate(e, 'join-skillswap')}

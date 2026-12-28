@@ -382,7 +382,7 @@ dialog.skill-dialog {
   border: 0;
   background: transparent;
   color: inherit;
-  width: min(calc(100vw - 2rem), 39rem);
+  width: min(calc(100vw - 2rem), 43rem);
   max-height: calc(100dvh - 2.5rem);
   overflow: auto;
   opacity: 0;
@@ -393,6 +393,10 @@ dialog.skill-dialog {
     display 240ms,
     overlay 240ms;
   transition-behavior: allow-discrete;
+}
+
+dialog.skill-dialog.skill-dialog-wide {
+  width: min(calc(100vw - 2rem), 52rem);
 }
 
 dialog.skill-dialog:modal {

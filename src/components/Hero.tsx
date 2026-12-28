@@ -142,7 +142,7 @@ export function Hero({ onSelectCategoryShortcut }: HeroProps) {
               onClick={() => scrollToSection('join-skillswap')}
               className="btn-secondary px-7 py-3.5 text-sm sm:text-base"
             >
-              Join the Community
+              Start Exchanging
               <ArrowRight className="h-4 w-4" aria-hidden="true" />
             </button>
           </div>

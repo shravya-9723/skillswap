@@ -1,5 +1,4 @@
 import { Logo } from './Logo'
-import { scrollToSection } from '../utils/scroll'
 
 const CURRENT_YEAR = new Date().getFullYear()
 
@@ -11,10 +10,15 @@ const FOOTER_LINKS = [
   { id: 'join-skillswap', label: 'Join SkillSwap' },
 ] as const
 
-export function Footer() {
+interface FooterProps {
+  onNavigateSection: (sectionId: string) => void
+  onOpenExchanges: () => void
+}
+
+export function Footer({ onNavigateSection, onOpenExchanges }: FooterProps) {
   const handleNavigate = (event: React.MouseEvent<HTMLAnchorElement>, sectionId: string) => {
     event.preventDefault()
-    scrollToSection(sectionId)
+    onNavigateSection(sectionId)
   }
 
   return (
@@ -56,6 +60,15 @@ export function Footer() {
                     </a>
                   </li>
                 ))}
+                <li>
+                  <button
+                    type="button"
+                    onClick={onOpenExchanges}
+                    className="text-slate-400 transition-colors hover:text-white"
+                  >
+                    Explore Exchanges
+                  </button>
+                </li>
               </ul>
             </div>
           </nav>
@@ -63,7 +76,7 @@ export function Footer() {
 
         <div className="mt-10 flex flex-col gap-2 border-t border-white/10 pt-6 text-xs text-slate-400 sm:flex-row sm:items-center sm:justify-between">
           <p>&copy; {CURRENT_YEAR} SkillSwap. All rights reserved.</p>
-          <p>Day 1 Landing Page &amp; Skill Discovery Frontend</p>
+          <p>Student-to-student skill exchange platform</p>
         </div>
       </div>
     </footer>
